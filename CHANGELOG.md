@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0
+
+### Added
+
+- The Telegram channel accepts files up to 20 MB and saves them to
+  `/data/shared/files/telegram/` for main and its agents. Main can send
+  files back, up to 50 MB each, by adding an `attach: /path` line to its
+  reply.
+
 ## 0.6.0
 
 ### Added
