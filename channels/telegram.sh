@@ -41,6 +41,48 @@ send() {
     done
 }
 
+fetch() {
+    fetch_path=$(telegram getFile "$(jq -cn --arg id "$1" '{file_id:$id}')" 30 | jq -er '.result.file_path') &&
+        curl -fsS --max-time 60 --max-filesize 20000000 \
+            "https://api.telegram.org/file/bot$TELEGRAM_BOT_TOKEN/$fetch_path" -o "$2" 2>/dev/null
+}
+
+# Save a sent file where main and its agents can read it, and print its path.
+save() (
+    size=$(printf '%s' "$1" | jq '.file_size // 0')
+    [ "$size" -le 20000000 ] || { echo 'Please send a file under 20 MB.'; exit 1; }
+    folder=/data/shared/files/telegram
+    mkdir -p "$folder"
+    partial=$folder/.$2.part
+    if ! fetch "$(printf '%s' "$1" | jq -r '.file_id')" "$partial"; then
+        rm -f "$partial"
+        echo 'Could not download that file. Please try again.'; exit 1
+    fi
+    name=$(printf '%s' "$1" | jq -r --arg path "$fetch_path" '.file_name // ($path | split("/") | last) | gsub("[[:cntrl:]/\\\\]"; "_")')
+    mv "$partial" "$folder/$2-$name"
+    printf '%s\n' "$folder/$2-$name"
+)
+
+send_file() {
+    send_file_path=$2
+    case "$send_file_path" in
+        /agent/home/*) send_file_path=/data/agents/main/home/${send_file_path#/agent/home/} ;;
+    esac
+    send_file_path=$(realpath "$send_file_path" 2>/dev/null) && [ -f "$send_file_path" ] || return 1
+    case "$send_file_path" in /data/*) ;; *) return 1 ;; esac
+    [ "$(wc -c < "$send_file_path")" -le 50000000 ] || return 1
+    curl -fsS --max-time 300 "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendDocument" \
+        --form-string "chat_id=$1" -F "document=@\"$send_file_path\"" >/dev/null
+}
+
+# Send a reply, then each "attach: /path" line in it as a document.
+deliver() {
+    send "$1" "$(printf '%s\n' "$2" | grep -v '^attach: ')" || return 1
+    printf '%s\n' "$2" | sed -n 's/^attach: *`*\([^`]*[^` ]\)`* *$/\1/p' | while IFS= read -r attachment; do
+        send_file "$1" "$attachment" || send "$1" "Could not send ${attachment##*/}" || true
+    done
+}
+
 transcribe() (
     key=${TELEGRAM_TRANSCRIPTION_API_KEY:-${OPENAI_API_KEY:-}}
     if [ -z "$key" ]; then
@@ -53,23 +95,19 @@ transcribe() (
     [ -n "$key" ] || { echo 'Voice notes need OPENAI_API_KEY or TELEGRAM_TRANSCRIPTION_API_KEY configured.'; exit 1; }
     size=$(printf '%s' "$1" | jq '.message | (.voice // .audio).file_size // 0')
     [ "$size" -le 20000000 ] || { echo 'Please send a recording under 20 MB.'; exit 1; }
-    file=$(printf '%s' "$1" | jq -c '.message | (.voice // .audio) | {file_id}')
-    metadata=$(telegram getFile "$file" 30) || { echo 'Could not download that recording.'; exit 1; }
-    path=$(printf '%s' "$metadata" | jq -er '.result.file_path') || exit 1
-    extension=${path##*.}
+    temporary=$(mktemp -d)
+    trap 'rm -rf "$temporary"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    file=$(printf '%s' "$1" | jq -r '.message | (.voice // .audio).file_id')
+    fetch "$file" "$temporary/audio" || { echo 'Could not download that recording. Please try again.'; exit 1; }
+    extension=${fetch_path##*.}
     case "$extension" in
         oga) extension=ogg ;;
         flac|mp3|mp4|mpeg|mpga|m4a|ogg|wav|webm) ;;
         *) echo 'Please send a voice note or an OGG, MP3, M4A, WAV, FLAC, MP4 or WebM recording.'; exit 1 ;;
     esac
-    temporary=$(mktemp -d)
-    trap 'rm -rf "$temporary"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    if ! curl -fsS --max-time 60 --max-filesize 20000000 \
-        "https://api.telegram.org/file/bot$TELEGRAM_BOT_TOKEN/$path" -o "$temporary/audio.$extension" 2>/dev/null; then
-        echo 'Could not download that recording. Please try again.'; exit 1
-    fi
+    mv "$temporary/audio" "$temporary/audio.$extension"
     if result=$(curl -fsS --max-time 120 https://api.openai.com/v1/audio/transcriptions \
         -H "Authorization: Bearer $key" \
         --form-string "model=${TELEGRAM_TRANSCRIPTION_MODEL:-gpt-transcribe}" \
@@ -141,7 +179,7 @@ echo 'telegram channel up; only allowlisted chats can send work'
 commands='{"commands":[{"command":"start","description":"Show how to chat with main"},{"command":"help","description":"Show commands and voice note help"},{"command":"new","description":"Start a fresh conversation"},{"command":"reset","description":"Reset the current conversation"}]}'
 telegram setMyCommands "$commands" >/dev/null || echo 'telegram: could not register commands' >&2
 bot_username=$(telegram getMe '{}' | jq -r '.result.username // empty') || bot_username=
-help='Send a message or voice note to chat with main. Audio recordings are transcribed using OpenAI and handled in this conversation. Replies support **bold**, *italics*, links and code.
+help='Send a message, voice note or file to chat with main. Audio recordings are transcribed using OpenAI and handled in this conversation. Files up to 20 MB are saved for main and its agents, and main can send files back. Replies support **bold**, *italics*, links and code.
 
 /new — start a fresh conversation
 /reset — same as /new
@@ -203,6 +241,20 @@ $transcript"
             fi
             stop_typing
         fi
+        attachment=$(printf '%s' "$update" | jq -c '.message | (.document // .video // .video_note // .photo[-1]) // empty')
+        if [ -n "$attachment" ]; then
+            if ! saved=$(save "$attachment" "$((offset - 1))"); then
+                send "$chat" "$saved" || true
+                continue
+            fi
+            text="The user sent a file, saved at $saved (agents see /shared/files/${saved#/data/shared/files/})."
+            caption=$(printf '%s' "$update" | jq -r '.message.caption // empty')
+            if [ -n "$caption" ]; then
+                text="$text
+
+$caption"
+            fi
+        fi
         [ -n "$text" ] || continue
         start_typing "$chat"
         reply=$(mktemp)
@@ -211,7 +263,7 @@ $transcript"
         show_tool_calls "$chat" "telegram-$chat-$reset" "$worker"
         if wait "$worker"; then
             stop_typing
-            send "$chat" "$(cat "$reply")" || true
+            deliver "$chat" "$(cat "$reply")" || true
         else
             stop_typing
             send "$chat" 'main unreachable' || true
@@ -228,7 +280,7 @@ $transcript"
             *,$chat,*) ;;
             *) continue ;;
         esac
-        if send "$chat" "$(cat "$message")"; then
+        if deliver "$chat" "$(cat "$message")"; then
             rm "$message"
         fi
     done

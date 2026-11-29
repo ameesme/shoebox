@@ -98,6 +98,8 @@ and running `docker compose up -d`.
 
 You can only chat with `main` directly in Telegram. Use `/new` or `/reset` starts a fresh session. **Speech-to-text** is enabled by including an `OPENAI_API_KEY` in your .env.
 
+**Files** you send, up to 20 MB, land in `data/shared/files/telegram/` for main and its agents. Main sends files back by adding an `attach: /path` line to its reply, up to 50 MB each.
+
 ### Web
 To enable shoebox's basic htmx web-interface, update the root `.env` setting
 - `CHANNEL_COMMAND=sh /channels/web.sh`
