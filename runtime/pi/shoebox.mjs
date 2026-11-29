@@ -110,6 +110,10 @@ export default function shoebox(pi) {
       instructions.push('', 'Available agents:', describeAgents('/data/agents'));
     }
 
+    if (conversationId.startsWith('telegram-')) {
+      instructions.push('', 'To send the user a file in Telegram, add a line "attach: /absolute/path" to your reply for each file, under /data or /agent/home and at most 50 MB.');
+    }
+
     return {
       systemPrompt: instructions.join('\n'),
     };
