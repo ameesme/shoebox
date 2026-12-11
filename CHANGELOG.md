@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0
+
+### Added
+
+- Telegram chats start fresh every day at 04:00, in the timezone set with
+  `TZ`.
+
+### Fixed
+
+- A task report that keeps failing is dropped after five attempts. Telegram
+  chats get a short notice instead. Before, it was retried without end.
+
 ## 0.7.0
 
 ### Added
