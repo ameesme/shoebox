@@ -119,6 +119,21 @@ transcribe() (
     fi
 )
 
+# Point a chat at a new conversation.
+fresh() {
+    printf '%s\n' "$(($(cat "$state/$1.reset" 2>/dev/null || printf 0) + 1))" > "$state/$1.reset"
+}
+
+# Start every chat fresh once a day, on the first poll after 04:00.
+reset_daily() {
+    today=$(date +%F)
+    [ "$(date +%H)" -ge 4 ] && [ "$(cat "$state/reset-day" 2>/dev/null)" != "$today" ] || return 0
+    for reset_chat in $(printf '%s' "$allowed" | tr ',' ' '); do
+        fresh "$reset_chat"
+    done
+    printf '%s\n' "$today" > "$state/reset-day"
+}
+
 typing_pid=
 stop_typing() {
     [ -n "$typing_pid" ] || return 0
@@ -188,6 +203,7 @@ help='Send a message, voice note or file to chat with main. Audio recordings are
 
 Voice notes need an OpenAI API key configured on the server.'
 while :; do
+    reset_daily
     poll=$(printf '{"offset":%s,"timeout":5}' "$offset")
     if ! updates=$(telegram getUpdates "$poll"); then
         sleep 5
@@ -215,7 +231,7 @@ while :; do
                 send "$chat" "$help" || true
                 continue ;;
             /reset|/new)
-                printf '%s\n' "$((reset + 1))" > "$state/$chat.reset"
+                fresh "$chat"
                 send "$chat" 'fresh conversation' || true
                 continue ;;
             /*)

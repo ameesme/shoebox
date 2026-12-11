@@ -96,7 +96,7 @@ To enable Telegram, update the root `.env` by setting
 
 and running `docker compose up -d`.
 
-You can only chat with `main` directly in Telegram. Use `/new` or `/reset` starts a fresh session. **Speech-to-text** is enabled by including an `OPENAI_API_KEY` in your .env.
+You can only chat with `main` directly in Telegram. Use `/new` or `/reset` to start a fresh session; every chat also starts fresh daily at 04:00 in your `TZ`. **Speech-to-text** is enabled by including an `OPENAI_API_KEY` in your .env.
 
 **Files** you send, up to 20 MB, land in `data/shared/files/telegram/` for main and its agents. Main sends files back by adding an `attach: /path` line to its reply, up to 50 MB each.
 
