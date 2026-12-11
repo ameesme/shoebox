@@ -1,5 +1,5 @@
 name: shoebox
-version: "0.7.0"
+version: "0.8.0"
 slug: shoebox
 description: Filesystem-based orchestration for AI agents
 url: https://github.com/ameesme/shoebox
