@@ -55,6 +55,30 @@ idle() {
         done; exit 1' >/dev/null 2>&1
 }
 
+# The Telegram channel delivers outbox files.
+post_update() {
+    update_number=$((update_number + 1))
+    post_outbox=/run/shoebox/outbox/$1
+    mkdir -p "$post_outbox"
+    printf '%s\n' "$2" > "$post_outbox/.update.tmp"
+    mv "$post_outbox/.update.tmp" "$post_outbox/$(printf '%012d' "$update_number").txt"
+}
+
+# Fail until a report has failed five times, then drop it with a plain notice.
+give_up() {
+    give_up_failures=$(($(cat "$1.failures" 2>/dev/null || printf 0) + 1))
+    if [ "$give_up_failures" -lt 5 ]; then
+        mkdir -p "${1%/*}"
+        printf '%s\n' "$give_up_failures" > "$1.failures"
+        sleep 30
+        return 1
+    fi
+    echo "Gave up reporting $2 after 5 attempts." >&2
+    case "$4" in
+        telegram-*) post_update "$4" "Main could not report that a task is $3: ${2##*/}" ;;
+    esac
+}
+
 notify_update() {
     notify_task=$1
     notify_from=$2
@@ -95,15 +119,11 @@ notify_update() {
         notify_prompt=$(printf 'Scheduled task completed: %s\nRead its ## Result and deliver the full digest now, in its original language. Do not ask whether to share it. Do not add task IDs, paths or status chatter.\n' "$notify_task")
     fi
     if ! notify_text=$(printf '%s' "$notify_prompt" | chat-main "$notify_conversation"); then
-        echo "Could not report $notify_task; will retry." >&2
+        echo "Could not report $notify_task." >&2
         return 1
     fi
 
-    update_number=$((update_number + 1))
-    notify_outbox=/run/shoebox/outbox/$notify_conversation
-    mkdir -p "$notify_outbox"
-    printf '%s\n' "$notify_text" > "$notify_outbox/.update.tmp"
-    mv "$notify_outbox/.update.tmp" "$notify_outbox/$(printf '%012d' "$update_number").txt"
+    post_update "$notify_conversation" "$notify_text"
 }
 
 report_updates() {
@@ -134,10 +154,12 @@ report_updates() {
             conversation=$(awk 'NR > 1 && $0 == "---" { exit }
                 /^group: / { sub(/^group: /, ""); print; exit }' "$task" 2>/dev/null || true)
             if [ "$initial" != yes ] || [ -n "$previous" ]; then
-                notify_update "$task" "${previous:-new}" "$status" "$conversation" || continue
+                notify_update "$task" "${previous:-new}" "$status" "$conversation" ||
+                    give_up "$record" "$task" "$status" "$conversation" || continue
             fi
             mkdir -p "${record%/*}"
             printf '%s %s\n' "$status" "$conversation" > "$record"
+            rm -f "$record.failures"
         done
 
         for record in /data/.updates/*/*.md; do
@@ -151,8 +173,9 @@ report_updates() {
                 if [ -f "$copy" ]; then present=yes; break; fi
             done
             [ "$present" = no ] || continue
-            notify_update "$task" "$status" removed "$conversation" || continue
-            rm "$record"
+            notify_update "$task" "$status" removed "$conversation" ||
+                give_up "$record" "$task" removed "$conversation" || continue
+            rm -f "$record" "$record.failures"
         done
         initial=no
         sleep 1
